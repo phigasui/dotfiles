@@ -1,0 +1,78 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches:
+      - main
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Check shell syntax
+        run: |
+          if ! command -v zsh >/dev/null 2>&1; then
+            sudo apt-get update
+            sudo apt-get install -y zsh
+          fi
+          while IFS= read -r -d '' file; do
+            bash -n "$file"
+          done < <(find . -path './.git' -prune -o -name '*.sh' -type f -print0)
+          sh -n .yabairc
+          zsh -n .zshrc
+
+      - name: Run ShellCheck
+        run: |
+          if ! command -v shellcheck >/dev/null 2>&1; then
+            sudo apt-get update
+            sudo apt-get install -y shellcheck
+          fi
+          mapfile -d '' sh_files < <(find . -path './.git' -prune -o -name '*.sh' -type f -print0)
+          shellcheck "${sh_files[@]}" .yabairc
+
+      - name: Validate JSON, TOML, gitconfig, and Brewfiles
+        run: |
+          find . -path './.git' -prune -o -name '*.json' -type f -exec jq empty {} +
+          python3 -c '
+          import pathlib, tomllib
+          for path in sorted(pathlib.Path(".").rglob("*.toml")):
+              if ".git" in path.parts:
+                  continue
+              with path.open("rb") as f:
+                  tomllib.load(f)
+          '
+          git config --file .gitconfig --list > /dev/null
+          for f in Brewfile*; do
+            [ -f "$f" ] || continue
+            ruby -c "$f" > /dev/null
+          done
+
+      - name: Smoke test install.sh
+        run: |
+          tmp_home="$(mktemp -d)"
+          trap 'rm -rf "$tmp_home"' EXIT
+          mkdir -p "$tmp_home/Library/Application Support/AquaSKK"
+          HOME="$tmp_home" ./install.sh
+          HOME="$tmp_home" ./install.sh
+          test ! -e "$tmp_home/.git"
+          test ! -L "$tmp_home/.git"
+          test ! -e "$tmp_home/.github"
+          test ! -L "$tmp_home/.github"
+          test -L "$tmp_home/.zshrc"
+          test -L "$tmp_home/.gitconfig"
+          test -L "$tmp_home/.config/karabiner"
+          test "$(readlink "$tmp_home/.config/karabiner")" = "$(pwd)/karabiner"
+          test ! -e "$(pwd)/karabiner/karabiner"
+          test ! -L "$(pwd)/karabiner/karabiner"
+          test -L "$tmp_home/.config/herdr/config.toml"
+          test -L "$tmp_home/Library/Application Support/AquaSKK/keymap.conf"
